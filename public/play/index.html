@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DEAD END</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1">
+<meta name="description" content="DEAD END: a procedural anthology of lost, ridiculous and occasionally terrifying horror movies. Top-down zombie survival, in your browser.">
+<link rel="icon" href="favicon.png">
+<style>
+  html, body { margin: 0; height: 100%; background: #07070a; color: #d8cfc0; font-family: monospace; overflow: hidden; }
+  #stage { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  canvas#canvas { display: block; background: #000; image-rendering: pixelated; outline: none;
+                  width: min(100vw, 177.78vh); height: min(56.25vw, 100vh); }
+  #boot { position: fixed; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; background: #07070a; z-index: 2; }
+  #boot h1 { margin: 0; font-size: 44px; letter-spacing: 8px; color: #d02828; }
+  #boot p { margin: 0; font-size: 14px; opacity: .8; }
+  #bar { width: 260px; height: 6px; background: #221; border: 1px solid #522; }
+  #bar i { display: block; height: 100%; width: 0; background: #d02828; }
+  #saved { position: fixed; right: 10px; bottom: 8px; font-size: 12px; opacity: 0; transition: opacity .4s; z-index: 3; pointer-events: none; }
+  #saved.on { opacity: .85; }
+</style>
+</head>
+<body>
+<div id="boot"><h1>DEAD END</h1><p id="msg">Loading...</p><div id="bar"><i id="fill"></i></div></div>
+<div id="stage"><canvas id="canvas" tabindex="0" oncontextmenu="event.preventDefault()"></canvas></div>
+<script>
+  // Character progress lives in /save, mounted on IndexedDB. Loaded before the game starts,
+  // written back every few seconds, whenever the tab is hidden, and when it closes.
+  var syncing = false, again = false;
+  function persist(quiet) {
+    if (typeof FS === 'undefined' || !FS.analyzePath('/save').exists) return;
+    if (syncing) { again = true; return; }
+    syncing = true;
+    FS.syncfs(false, function (err) {
+      syncing = false;
+      if (err) console.warn('save sync failed', err);
+      if (again) { again = false; persist(true); }
+    });
+  }
+  var Module = {
+    canvas: document.getElementById('canvas'),
+    print: function (t) { console.log(t); },
+    printErr: function (t) { console.warn(t); },
+    preRun: [function () {
+      FS.mkdir('/save');
+      FS.mount(IDBFS, {}, '/save');
+      addRunDependency('idbfs');
+      FS.syncfs(true, function (err) {
+        if (err) console.warn('could not load saved progress', err);
+        removeRunDependency('idbfs');
+      });
+    }],
+    setStatus: function (t) {
+      var m = /(\d+)\/(\d+)/.exec(t || '');
+      if (m) document.getElementById('fill').style.width = (100 * m[1] / m[2]) + '%';
+      if (t) document.getElementById('msg').textContent = t;
+    },
+    onRuntimeInitialized: function () {
+      setTimeout(function () { document.getElementById('boot').style.display = 'none'; document.getElementById('canvas').focus(); }, 600);
+    }
+  };
+  setInterval(function () { persist(true); }, 4000);
+  document.addEventListener('visibilitychange', function () { if (document.hidden) persist(true); });
+  window.addEventListener('pagehide', function () { persist(true); });
+  window.addEventListener('beforeunload', function () { persist(true); });
+  window.addEventListener('keydown', function (e) {
+    if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', ' ', 'Tab'].indexOf(e.key) >= 0) e.preventDefault();
+  }, { passive: false });
+  document.getElementById('canvas').addEventListener('mousedown', function () { this.focus(); });
+</script>
+<script async type="text/javascript" src="index.js"></script>
+</body>
+</html>
+
+
