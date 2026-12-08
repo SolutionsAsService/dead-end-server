@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Watching - DEAD END</title><link rel="icon" href="/favicon.svg" type="image/svg+xml">
+<style>
+:root{--bg:#0d0809;--panel:#1a1012;--line:#3a2226;--red:#d62824;--text:#e6dccb;--dim:#9a8c7c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 ui-monospace,Menlo,Consolas,monospace}
+header{padding:14px 18px;border-bottom:2px solid var(--red);display:flex;gap:14px;align-items:baseline;flex-wrap:wrap}h1{margin:0;font-size:20px;letter-spacing:.12em;color:var(--red)}a{color:var(--red)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:14px;padding:14px;max-width:1100px;margin:0 auto}@media(max-width:800px){main{grid-template-columns:1fr}}
+canvas{width:100%;aspect-ratio:1/1;background:#0a0606;border:1px solid var(--line);image-rendering:pixelated}
+.panel{background:var(--panel);border:1px solid var(--line);padding:10px 12px;margin-bottom:12px}.panel h3{margin:0 0 6px;font-size:12px;color:var(--dim);letter-spacing:.14em;text-transform:uppercase}
+.bar{height:8px;background:#2a1a1c;margin:2px 0 8px}.bar i{display:block;height:100%;background:var(--red)}.dim{color:var(--dim)}
+</style></head><body>
+<header><h1>DEAD END</h1><span id="title" class="dim">connecting...</span><a href="/">all rooms</a></header>
+<main><div><canvas id="map" width="600" height="600"></canvas><p class="dim" style="margin:6px 0 0">A live summary from the host's game: where everyone is, how they are doing. It is not video: the game runs on the players' machines.</p></div>
+<div><div class="panel"><h3>Objective</h3><div id="obj" class="dim">-</div><div id="clock" class="dim"></div></div><div class="panel"><h3>Survivors</h3><div id="players" class="dim">-</div></div><div class="panel"><h3>Result</h3><div id="res" class="dim">still going</div></div></div></main>
+<script>
+const id=location.pathname.split("/").pop(),$=(i)=>document.getElementById(i),esc=(s)=>String(s).replace(/[&<>"]/g,(c)=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const HERO=["Professional","Jungle Ghost","Daywalker","Detective","Prophet","Mechanic","Ricky Riot","Doc","Dozer"],COL=["#e8c34a","#6fd3ff","#ff7ab8","#8aff8a"];
+const cv=$("map"),cx=cv.getContext("2d");let st=null,trail=[[],[],[],[]];
+function dur(s){s=Math.round(s);return Math.floor(s/60)+":"+String(s%60).padStart(2,"0")}
+function draw(){cx.fillStyle="#0a0606";cx.fillRect(0,0,600,600);if(!st)return;const W=st.world.w,H=st.world.h,sx=600/W,sy=600/H;
+  cx.strokeStyle="#241416";for(let i=0;i<=10;i++){cx.beginPath();cx.moveTo(i*60,0);cx.lineTo(i*60,600);cx.moveTo(0,i*60);cx.lineTo(600,i*60);cx.stroke()}
+  cx.fillStyle="#6e8a3a";for(const z of st.zombies)cx.fillRect(z[0]*sx-1.5,z[1]*sy-1.5,3,3);
+  st.players.forEach((p,i)=>{const t=trail[i];t.push([p.x,p.y]);if(t.length>120)t.shift();cx.strokeStyle=COL[i]+"55";cx.beginPath();t.forEach((q,k)=>k?cx.lineTo(q[0]*sx,q[1]*sy):cx.moveTo(q[0]*sx,q[1]*sy));cx.stroke();
+    cx.fillStyle=p.alive?COL[i]:"#555";cx.beginPath();cx.arc(p.x*sx,p.y*sy,6,0,7);cx.fill();cx.fillStyle="#fff";cx.font="12px monospace";cx.fillText(p.name,p.x*sx+9,p.y*sy+4)})}
+function show(){if(!st)return;$("obj").textContent=st.objective||"(not named yet)";$("clock").textContent=dur(st.time)+" · "+st.kills+" kills · "+st.hordes+" hordes";
+  $("players").innerHTML=st.players.map((p,i)=>'<div><span style="color:'+COL[i]+'">'+esc(p.name)+'</span> <span class="dim">'+HERO[p.hero]+(p.alive?"":" · down")+(p.gun?" · "+esc(p.gun):"")+'</span><div class="bar"><i style="width:'+Math.max(0,Math.min(100,100*p.hp/p.maxHp))+'%"></i></div></div>').join("")||"-";draw()}
+const es=new EventSource("/api/watch/"+id);
+es.onmessage=(m)=>{const d=JSON.parse(m.data);
+  if(d.type==="room")$("title").textContent=d.room.status+" · "+(d.room.campaign||"")+(d.room.chapter?" ch "+d.room.chapter:"")+" · "+d.room.online+"/"+d.room.humans+" online";
+  if(d.type==="state"){st=d.state;show()}
+  if(d.type==="result")$("res").textContent=(d.result.won?"Won":"Lost")+" in "+dur(d.result.time)+" with "+d.result.kills+" kills"+(d.result.replay?"":"");
+  if(d.type==="closed"){$("title").textContent="room closed: "+d.reason;es.close()}};
+es.onerror=()=>{$("title").textContent="no such room, or the connection dropped"};
+</script></body></html>

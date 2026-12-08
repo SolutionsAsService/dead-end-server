@@ -1,0 +1,14 @@
+{
+  "name": "dead-end-server",
+  "version": "1.0.0",
+  "description": "Rooms, a lockstep relay, a live viewer and the browser build for DEAD END co-op (up to four humans, no bots).",
+  "private": true,
+  "license": "UNLICENSED",
+  "main": "src/index.js",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "start": "node src/index.js",
+    "test": "node --test tests/server.test.js",
+    "sync": "scripts/sync-game.sh ../dead-end"
+  }
+}
