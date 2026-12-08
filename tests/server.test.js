@@ -63,6 +63,7 @@ test("the relay carries host frames to guests and guest frames to the host, and 
     const H = await connect(s.port, "room=" + h.room + "&token=" + h.token), A = await connect(s.port, "room=" + h.room + "&token=" + a.token), B = await connect(s.port, "room=" + h.room + "&token=" + b.token);
     await H.until((g) => g.text.some((m) => m.type === "peer" && m.seat === 2));
     assert.equal(H.got.text[0].type, "hello");
+    await s.call("/api/start", { room: h.room, token: h.token });
     A.conn.sendBinary(Buffer.from("input-from-ann"));           // guest -> host, seat 1 prefixed
     await H.until((g) => g.bin.length === 1); assert.equal(H.got.bin[0][0], 1); assert.equal(H.got.bin[0].subarray(1).toString(), "input-from-ann");
     H.conn.sendBinary(Buffer.concat([Buffer.from([255]), Buffer.from("tick-1")]));      // host -> everyone
@@ -86,6 +87,7 @@ test("a dropped guest takes their own seat back by name; the host is told", asyn
     const h = (await s.call("/api/create", { name: "Host" })).body, a = (await s.call("/api/join", { room: h.room, name: "Ann" })).body;
     const H = await connect(s.port, "room=" + h.room + "&token=" + h.token), A = await connect(s.port, "room=" + h.room + "&token=" + a.token);
     await H.until((g) => g.text.some((m) => m.event === "join"));
+    await s.call("/api/start", { room: h.room, token: h.token });
     assert.equal((await s.call("/api/join", { room: h.room, name: "Ann" })).status, 409);      // still connected
     A.conn.end(); await H.until((g) => g.text.some((m) => m.event === "leave"));
     const back = await s.call("/api/join", { room: h.room, name: "ann" }); assert.equal(back.status, 200); assert.equal(back.body.seat, 1); assert.equal(back.body.rejoined, true);
@@ -154,4 +156,27 @@ test("limits: bad json, huge bodies, the rate limit, closing by admin", async ()
     assert.equal((await t.call("/api/admin/close", { room: h.room }, { authorization: "Bearer k" })).status, 200);
     assert.equal((await t.call("/api/join", { room: h.room, name: "X" })).status, 404);
   } finally { await t.close(); }
+});
+
+test("the lobby stays open: everyone sees the roster, a leaver frees the seat, the host can leave and come back, the start is announced", async () => {
+  const s = await boot(); try {
+    const h = (await s.call("/api/create", { name: "Host", hero: 2 })).body, a = (await s.call("/api/join", { room: h.room, name: "Ann", hero: 4 })).body;
+    const H = await connect(s.port, "room=" + h.room + "&token=" + h.token), A = await connect(s.port, "room=" + h.room + "&token=" + a.token);
+    await A.until((g) => g.text.some((m) => m.type === "roster" && m.seats[0] && m.seats[0].online && m.seats[1] && m.seats[1].online));
+    const r = A.got.text.filter((m) => m.type === "roster").pop(); assert.equal(r.status, "lobby"); assert.equal(r.seats[1].name, "Ann"); assert.equal(r.seats[1].hero, 4); assert.equal(r.code, h.room);
+    H.conn.sendText(JSON.stringify({ type: "ping" }));
+    // the host drops out in the lobby: the room is still there, the guest is not thrown out
+    H.conn.end(); await A.until((g) => g.text.some((m) => m.type === "roster" && m.seats[0] && !m.seats[0].online));
+    assert.notEqual(A.got.closed, true);
+    const back = await s.call("/api/rejoin", { room: h.room, token: h.token }); assert.equal(back.status, 200);
+    const H2 = await connect(s.port, "room=" + h.room + "&token=" + h.token);
+    await A.until((g) => g.text.filter((m) => m.type === "roster").pop().seats[0].online);
+    // a guest who leaves before the start frees the seat for somebody else
+    A.conn.end(); await H2.until((g) => g.text.some((m) => m.event === "leave"));
+    const b = await s.call("/api/join", { room: h.room, name: "Bo" }); assert.equal(b.status, 200); assert.equal(b.body.seat, 1);
+    const B = await connect(s.port, "room=" + h.room + "&token=" + b.body.token);
+    assert.equal((await s.call("/api/start", { room: h.room, token: h.token })).status, 200);
+    await B.until((g) => g.text.some((m) => m.type === "roster" && m.status === "running"));
+    H2.conn.end(); B.conn.end();
+  } finally { await s.close(); }
 });

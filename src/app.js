@@ -75,6 +75,8 @@ function createApp(opt = {}) {
       const head = Buffer.from(JSON.stringify({ format: "dead-end-replay/1", watch: r.watch, campaign: r.campaign, chapter: r.chapter, seed: r.seed, build: r.build, seats: r.seats.map((s) => s && { name: s.name, hero: s.hero }) }) + "\n");
       fs.writeFileSync(path.join(replayDir, r.watch + ".bin"), Buffer.concat([head, ...r.replay]), { mode: 0o600 }); r.replay = []; r.replayBytes = 0; } catch (e) { o.log("replay failed: " + e.message); }
   }
+  function roster(r) { return { type: "roster", status: r.status, code: r.code, build: r.build, seats: r.seats.map((x) => x && { name: x.name, hero: x.hero, online: !!(x.ws && !x.ws.closed) }) }; }
+  function tellSeats(r) { const m = JSON.stringify(roster(r)); r.seats.forEach((x) => { if (x && x.ws && !x.ws.closed) { try { x.ws.sendText(m); } catch (e) {} } }); }
   function attach(r, i, socket) {
     const seat = r.seats[i]; if (seat.ws && !seat.ws.closed) { try { seat.ws.send(8, Buffer.alloc(0)); seat.ws.end(); } catch (e) {} } // the newest connection for a seat wins
     stat.sockets++; const host = i === 0;
@@ -83,6 +85,7 @@ function createApp(opt = {}) {
         r.active = Date.now(); stat.frames++; stat.bytes += msg.length;
         if (isText) { // text frames are control: the host reports state, anybody can say hello
           let j; try { j = JSON.parse(msg.toString()); } catch (e) { return; }
+          if (j.type === "ping") return;
           if (host && j.type === "state") { const s = cleanState(j.state); if (s) { r.state = s; r.stateAt = Date.now(); tell(r, { type: "state", state: s }); } }
           else if (host && j.type === "result") finish(r, j.result);
           return; }
@@ -92,14 +95,15 @@ function createApp(opt = {}) {
       },
       onClose: () => {
         if (seat.ws !== conn) return; seat.ws = null; tell(r, { type: "room", room: roomView(r, false) }); ev(seat.name + " left " + mask(r.code));
-        if (host) { // the host leaving ends the run for everybody (design/multiplayer.md)
+        if (host && r.status === "lobby") { /* the lobby stays open: the host can come back with the same token */ }
+        else if (host) { // the host leaving ends the run for everybody (design/multiplayer.md)
           r.seats.forEach((s, k) => { if (k && s && s.ws) { try { s.ws.sendText(JSON.stringify({ type: "host", event: "left" })); s.ws.end(); } catch (e) {} } }); if (r.status !== "finished") r.status = "ended"; saveReplay(r); }
-        else { const h = r.seats[0]; if (h && h.ws && !h.ws.closed) h.ws.sendText(JSON.stringify({ type: "peer", seat: i, event: "leave" })); }
-        save(); } });
+        else { const h = r.seats[0]; if (h && h.ws && !h.ws.closed) h.ws.sendText(JSON.stringify({ type: "peer", seat: i, event: "leave" })); if (r.status === "lobby") r.seats[i] = null; } // before the start a leaver frees the seat
+        tellSeats(r); save(); } });
     seat.ws = conn; r.active = Date.now(); ev(seat.name + " connected to " + mask(r.code));
     conn.sendText(JSON.stringify({ type: "hello", protocol: PROTOCOL, seat: i, room: roomView(r, false) }));
     if (!host) { const h = r.seats[0]; if (h && h.ws && !h.ws.closed) h.ws.sendText(JSON.stringify({ type: "peer", seat: i, event: "join", name: seat.name, hero: seat.hero })); }
-    tell(r, { type: "room", room: roomView(r, false) });
+    tell(r, { type: "room", room: roomView(r, false) }); tellSeats(r);
   }
   function finish(r, res) {
     if (!res || typeof res !== "object" || r.status === "finished") return; r.status = "finished"; r.active = Date.now();
@@ -175,7 +179,7 @@ function createApp(opt = {}) {
           ev(r.seats[free].name + " joined " + mask(r.code)); tell(r, { type: "room", room: roomView(r, false) });
           return json(res, 200, { room: r.code, watch: r.watch, token, seat: free, ws: "/ws?room=" + r.code + "&token=" + token }); }
         const i = seatOf(r, b.token); if (i < 0) return json(res, 403, { error: "Not in this room." });
-        if (p === "/api/start") { if (i !== 0) return json(res, 403, { error: "Only the host can start." }); r.status = "running"; r.active = Date.now(); save(); tell(r, { type: "room", room: roomView(r, false) }); ev("Room " + mask(r.code) + " started"); return json(res, 200, { ok: true }); }
+        if (p === "/api/start") { if (i !== 0) return json(res, 403, { error: "Only the host can start." }); r.status = "running"; r.active = Date.now(); save(); tell(r, { type: "room", room: roomView(r, false) }); tellSeats(r); ev("Room " + mask(r.code) + " started"); return json(res, 200, { ok: true }); }
         if (p === "/api/state") { if (i !== 0) return json(res, 403, { error: "Only the host reports state." }); const s = cleanState(b.state); if (!s) return json(res, 400, { error: "Bad state." }); r.state = s; r.stateAt = Date.now(); r.active = Date.now(); tell(r, { type: "state", state: s }); return json(res, 200, { ok: true }); }
         if (p === "/api/result") { if (i !== 0) return json(res, 403, { error: "Only the host reports the result." }); finish(r, b.result); return json(res, 200, { ok: true }); }
         if (p === "/api/leave") { if (i === 0) { closeRoom(r, "closed by the host"); return json(res, 200, { ok: true, closed: true }); }

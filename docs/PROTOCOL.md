@@ -27,6 +27,7 @@ Star topology, exactly the shape of `design/multiplayer.md`: guests talk to the 
 - **Guest to host.** A binary frame is delivered to the host with one byte in front: the sender's seat (1-3).
 - **Host to guests.** A binary frame starts with one byte, the target: a seat `1-3`, or `255` for every guest. The server strips that byte.
 - **Text frames are control** (JSON). Server to client: `{"type":"hello","protocol":1,"seat":n,"room":{...}}` on connect; to the host `{"type":"peer","seat":n,"event":"join"|"leave","name","hero"}` (the host sends a SNAPSHOT to a joiner and puts JOIN in a TICK); to guests `{"type":"host","event":"left"}` when the host leaves (the run ends, as designed); `{"type":"closed","reason"}`. Client to server (host only): `{"type":"state","state":{...}}` and `{"type":"result","result":{...}}`.
+- **Lobby.** Before `/api/start` the room status is `lobby`: it stays open (the host may drop and come back with the same token; a guest who leaves frees the seat). Every connected seat gets `{"type":"roster","status","code","seats":[{name,hero,online}|null]}` on connect and on every change, including the start (`status:"running"`). Any client may send `{"type":"ping"}` text frames to stay alive (the page sends one every 15 s).
 - One socket per seat: a newer connection replaces an older one. A seat silent for 45 s is dropped. Frames up to 8 MiB (a SNAPSHOT). A peer whose send buffer passes 16 MiB loses frames rather than slowing everyone.
 - Bad token or code: HTTP 403 on the upgrade. A finished room: 410.
 
