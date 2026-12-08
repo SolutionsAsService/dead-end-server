@@ -200,3 +200,23 @@ test("the relay also works over plain HTTP (event stream down, POST up) for host
     await H.rd.cancel(); await A.rd.cancel();
   } finally { await s.close(); }
 });
+
+test("the relay also works by long-polling, for hosts whose proxy cuts open event streams", async () => {
+  const s = await boot(); try {
+    const h = (await s.call("/api/create", { name: "Host" })).body, a = (await s.call("/api/join", { room: h.room, name: "Ann" })).body;
+    const open = (b) => { const got = { txt: [], bin: [] }; let after = 0, live = true; const sid = "s" + b.token.slice(0, 6);
+      (async () => { while (live) { const res = await fetch(s.base + "/api/poll?room=" + h.room + "&token=" + b.token + "&sid=" + sid + "&after=" + after); if (res.status !== 200) return; const j = await res.json();
+        for (const e of j.evs) { after = Math.max(after, e.n); if (e.t === "txt") got.txt.push(JSON.parse(e.d)); else got.bin.push(Buffer.from(e.d, "base64")); } } })().catch(() => {});
+      return { got, stop: () => { live = false; } }; };
+    const rec = (kind, bytes) => { const hd = Buffer.alloc(5); hd[0] = kind; hd.writeUInt32BE(bytes.length, 1); return Buffer.concat([hd, bytes]); };
+    const send = (b, ...recs) => fetch(s.base + "/api/send?room=" + h.room + "&token=" + b.token, { method: "POST", body: Buffer.concat(recs) });
+    const H = open(h), A = open(a);
+    const until = async (f) => { for (let k = 0; k < 150; k++) { if (f()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error("timeout"); };
+    await until(() => H.got.txt.some((m) => m.type === "peer" && m.event === "join"));
+    assert.equal((await send(a, rec(2, Buffer.from("hello-from-ann")))).status, 204);
+    await until(() => H.got.bin.length === 1); assert.equal(H.got.bin[0].subarray(1).toString(), "hello-from-ann");
+    await send(h, rec(2, Buffer.concat([Buffer.from([255]), Buffer.from("tick")])));
+    await until(() => A.got.bin.length === 1); assert.equal(A.got.bin[0].toString(), "tick");
+    H.stop(); A.stop();
+  } finally { await s.close(); }
+});

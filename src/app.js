@@ -89,6 +89,23 @@ function createApp(opt = {}) {
     get backlog() { return this.res.writableLength; }
     feed(buf) { this.lastSeen = Date.now(); let off = 0; while (off + 5 <= buf.length) { const kind = buf[off], len = buf.readUInt32BE(off + 1); off += 5; if (off + len > buf.length || len > o.maxFrame) break; this.cb.onMessage(buf.subarray(off, off + len), kind === 1); off += len; } }
   }
+  class PollConn { // long-poll relay: for hosts whose proxy cannot keep a response open (it cuts event streams): short GET /api/poll waits, POST /api/send up
+    constructor(sid, cb) { this.sid = sid; this.cb = cb; this.closed = false; this.lastSeen = Date.now(); this.q = []; this.n = 0; this.qbytes = 0; this.waiter = null;
+      this.reap = setInterval(() => { if (Date.now() - this.lastSeen > 25000) this.end(); }, 4000); this.socket = { destroy: () => this.end() }; }
+    emit(o) { if (this.closed) return false; this.q.push({ n: ++this.n, o }); this.qbytes += (o.d || "").length; this.release(); return true; }
+    sendText(t) { return this.emit({ t: "txt", d: t }); } sendBinary(b) { return this.emit({ t: "bin", d: Buffer.from(b).toString("base64") }); }
+    send(op) { if (op === 8) setImmediate(() => this.end()); }
+    release() { const w = this.waiter; if (!w) return; this.waiter = null; clearTimeout(w.timer); this.reply(w.res, w.after); }
+    reply(res, after) { this.q = this.q.filter((e) => e.n > after); this.qbytes = this.q.reduce((a, e) => a + (e.o.d || "").length, 0);
+      const evs = this.q.slice(0, 300).map((e) => Object.assign({ n: e.n }, e.o)); try { res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); res.end(JSON.stringify({ evs, closed: this.closed })); } catch (e) {} }
+    poll(res, after) { this.lastSeen = Date.now(); this.q = this.q.filter((e) => e.n > after); if (this.waiter) { this.release(); }
+      if (this.q.length || this.closed) return this.reply(res, after); const w = { res, after, timer: setTimeout(() => { if (this.waiter === w) { this.waiter = null; this.lastSeen = Date.now(); this.reply(res, after); } }, 8000) };
+      this.waiter = w; res.on("close", () => { if (this.waiter === w) { this.waiter = null; clearTimeout(w.timer); } }); }
+    end() { if (this.closed) return; this.closed = true; clearInterval(this.reap); this.release(); this.cb.onClose(); }
+    fail() { this.end(); }
+    get backlog() { return this.qbytes; }
+    feed(buf) { this.lastSeen = Date.now(); let off = 0; while (off + 5 <= buf.length) { const kind = buf[off], len = buf.readUInt32BE(off + 1); off += 5; if (off + len > buf.length || len > o.maxFrame) break; this.cb.onMessage(buf.subarray(off, off + len), kind === 1); off += len; } }
+  }
   function attach(r, i, socket, mk) {
     const seat = r.seats[i]; if (seat.ws && !seat.ws.closed) { try { seat.ws.send(8, Buffer.alloc(0)); seat.ws.end(); } catch (e) {} } // the newest connection for a seat wins
     stat.sockets++; const host = i === 0;
@@ -153,15 +170,22 @@ function createApp(opt = {}) {
     try {
       if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
       if (p === "/health") return json(res, 200, { ok: true });
-      if (p === "/api/info") return json(res, 200, { name: "dead-end-server", game: GAME_VERSION, protocol: PROTOCOL, rooms: rooms.size, maxSeats: MAX_SEATS, play: fs.existsSync(path.join(PUB, "play", "index.html")), relay: "/ws", relayHttp: "/api/stream" });
+      if (p === "/api/info") return json(res, 200, { name: "dead-end-server", game: GAME_VERSION, protocol: PROTOCOL, rooms: rooms.size, maxSeats: MAX_SEATS, play: fs.existsSync(path.join(PUB, "play", "index.html")), relay: "/ws", relayHttp: "/api/stream", relayPoll: "/api/poll" });
       if (p === "/api/status") { if (limited(req)) return json(res, 429, { error: "Slow down." }); return json(res, 200, status(isAdmin(req))); }
       if (p === "/api/results") return json(res, 200, { results: results.slice(0, 100) });
+      if (p === "/api/poll" && req.method === "GET") {
+        const r = rooms.get(String(u.searchParams.get("room") || "").toUpperCase()), i = seatOf(r, u.searchParams.get("token"));
+        if (i < 0) return json(res, 403, { error: "Not in this room." });
+        if (r.status === "finished" || r.status === "ended") return json(res, 410, { error: "That run is over." });
+        const sid = String(u.searchParams.get("sid") || "x").slice(0, 40), after = parseInt(u.searchParams.get("after") || "0", 10) || 0;
+        let pc = r.seats[i].ws; if (!(pc && !pc.closed && pc instanceof PollConn && pc.sid === sid)) { attach(r, i, null, (cb) => new PollConn(sid, cb)); pc = r.seats[i].ws; }
+        return pc.poll(res, after); }
       if ((p === "/api/stream" && req.method === "GET") || (p === "/api/send" && req.method === "POST")) { // the HTTP relay (no WebSocket needed)
         const r = rooms.get(String(u.searchParams.get("room") || "").toUpperCase()), i = seatOf(r, u.searchParams.get("token"));
         if (i < 0) return json(res, 403, { error: "Not in this room." });
         if (r.status === "finished" || r.status === "ended") return json(res, 410, { error: "That run is over." });
         if (p === "/api/stream") return attach(r, i, null, (cb) => new SseConn(res, cb));
-        const sc = r.seats[i].ws; if (!sc || sc.closed || !sc.feed || !sc.res) return json(res, 409, { error: "Open the stream first." });
+        const sc = r.seats[i].ws; if (!sc || sc.closed || !sc.feed) return json(res, 409, { error: "Open the stream first." });
         const chunks = []; let n = 0; for await (const c of req) { n += c.length; if (n > o.maxFrame + 4096) { return json(res, 413, { error: "Too large." }); } chunks.push(c); }
         sc.feed(Buffer.concat(chunks)); res.writeHead(204); return res.end(); }
       const w = /^\/api\/watch\/([A-Za-z0-9]{6,12})$/.exec(p);
