@@ -75,7 +75,7 @@ function createApp(opt = {}) {
       const head = Buffer.from(JSON.stringify({ format: "dead-end-replay/1", watch: r.watch, campaign: r.campaign, chapter: r.chapter, seed: r.seed, build: r.build, seats: r.seats.map((s) => s && { name: s.name, hero: s.hero }) }) + "\n");
       fs.writeFileSync(path.join(replayDir, r.watch + ".bin"), Buffer.concat([head, ...r.replay]), { mode: 0o600 }); r.replay = []; r.replayBytes = 0; } catch (e) { o.log("replay failed: " + e.message); }
   }
-  function roster(r) { return { type: "roster", status: r.status, code: r.code, build: r.build, seats: r.seats.map((x) => x && { name: x.name, hero: x.hero, online: !!(x.ws && !x.ws.closed) }) }; }
+  function roster(r) { return { type: "roster", status: r.status, campaign: r.campaign, chapter: r.chapter, code: r.code, build: r.build, seats: r.seats.map((x) => x && { name: x.name, hero: x.hero, online: !!(x.ws && !x.ws.closed) }) }; }
   function tellSeats(r) { const m = JSON.stringify(roster(r)); r.seats.forEach((x) => { if (x && x.ws && !x.ws.closed) { try { x.ws.sendText(m); } catch (e) {} } }); }
   class SseConn { // the relay over plain HTTP for hosts whose proxy refuses WebSocket upgrades: server events down, POST /api/send up
     constructor(res, cb) { this.res = res; this.cb = cb; this.closed = false; this.lastSeen = Date.now(); this.socket = { destroy: () => { try { res.destroy(); } catch (e) {} } };
@@ -199,7 +199,7 @@ function createApp(opt = {}) {
           ev(r.seats[free].name + " joined " + mask(r.code)); tell(r, { type: "room", room: roomView(r, false) });
           return json(res, 200, { room: r.code, watch: r.watch, token, seat: free, ws: "/ws?room=" + r.code + "&token=" + token }); }
         const i = seatOf(r, b.token); if (i < 0) return json(res, 403, { error: "Not in this room." });
-        if (p === "/api/start") { if (i !== 0) return json(res, 403, { error: "Only the host can start." }); r.status = "running"; r.active = Date.now(); save(); tell(r, { type: "room", room: roomView(r, false) }); tellSeats(r); ev("Room " + mask(r.code) + " started"); return json(res, 200, { ok: true }); }
+        if (p === "/api/start") { if (i !== 0) return json(res, 403, { error: "Only the host can start." }); if (b.campaign) r.campaign = clean(b.campaign, "").slice(0, 32); if (b.chapter) r.chapter = Math.max(0, Math.min(99, b.chapter | 0)); r.status = "running"; r.active = Date.now(); save(); tell(r, { type: "room", room: roomView(r, false) }); tellSeats(r); ev("Room " + mask(r.code) + " started"); return json(res, 200, { ok: true }); }
         if (p === "/api/state") { if (i !== 0) return json(res, 403, { error: "Only the host reports state." }); const s = cleanState(b.state); if (!s) return json(res, 400, { error: "Bad state." }); r.state = s; r.stateAt = Date.now(); r.active = Date.now(); tell(r, { type: "state", state: s }); return json(res, 200, { ok: true }); }
         if (p === "/api/result") { if (i !== 0) return json(res, 403, { error: "Only the host reports the result." }); finish(r, b.result); return json(res, 200, { ok: true }); }
         if (p === "/api/leave") { if (i === 0) { closeRoom(r, "closed by the host"); return json(res, 200, { ok: true, closed: true }); }
