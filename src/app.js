@@ -77,10 +77,22 @@ function createApp(opt = {}) {
   }
   function roster(r) { return { type: "roster", status: r.status, code: r.code, build: r.build, seats: r.seats.map((x) => x && { name: x.name, hero: x.hero, online: !!(x.ws && !x.ws.closed) }) }; }
   function tellSeats(r) { const m = JSON.stringify(roster(r)); r.seats.forEach((x) => { if (x && x.ws && !x.ws.closed) { try { x.ws.sendText(m); } catch (e) {} } }); }
-  function attach(r, i, socket) {
+  class SseConn { // the relay over plain HTTP for hosts whose proxy refuses WebSocket upgrades: server events down, POST /api/send up
+    constructor(res, cb) { this.res = res; this.cb = cb; this.closed = false; this.lastSeen = Date.now(); this.socket = { destroy: () => { try { res.destroy(); } catch (e) {} } };
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive", "x-accel-buffering": "no" }); res.write(": open\n\n");
+      this.beat = setInterval(() => { try { res.write(": \n\n"); } catch (e) {} }, 15000); res.on("close", () => this.end()); }
+    emit(o) { if (this.closed) return false; try { this.res.write("data: " + JSON.stringify(o) + "\n\n"); return true; } catch (e) { return false; } }
+    sendText(t) { return this.emit({ t: "txt", d: t }); } sendBinary(b) { return this.emit({ t: "bin", d: Buffer.from(b).toString("base64") }); }
+    send(op) { if (op === 8) this.end(); }
+    end() { if (this.closed) return; this.closed = true; clearInterval(this.beat); try { this.res.end(); } catch (e) {} this.cb.onClose(); }
+    fail() { this.end(); this.socket.destroy(); }
+    get backlog() { return this.res.writableLength; }
+    feed(buf) { this.lastSeen = Date.now(); let off = 0; while (off + 5 <= buf.length) { const kind = buf[off], len = buf.readUInt32BE(off + 1); off += 5; if (off + len > buf.length || len > o.maxFrame) break; this.cb.onMessage(buf.subarray(off, off + len), kind === 1); off += len; } }
+  }
+  function attach(r, i, socket, mk) {
     const seat = r.seats[i]; if (seat.ws && !seat.ws.closed) { try { seat.ws.send(8, Buffer.alloc(0)); seat.ws.end(); } catch (e) {} } // the newest connection for a seat wins
     stat.sockets++; const host = i === 0;
-    const conn = new WS.Conn(socket, { maxFrame: o.maxFrame,
+    const conn = (mk || ((cb) => new WS.Conn(socket, Object.assign({ maxFrame: o.maxFrame }, cb))))({
       onMessage: (msg, isText) => {
         r.active = Date.now(); stat.frames++; stat.bytes += msg.length;
         if (isText) { // text frames are control: the host reports state, anybody can say hello
@@ -141,9 +153,17 @@ function createApp(opt = {}) {
     try {
       if (req.method === "OPTIONS") { res.writeHead(204); return res.end(); }
       if (p === "/health") return json(res, 200, { ok: true });
-      if (p === "/api/info") return json(res, 200, { name: "dead-end-server", game: GAME_VERSION, protocol: PROTOCOL, rooms: rooms.size, maxSeats: MAX_SEATS, play: fs.existsSync(path.join(PUB, "play", "index.html")), relay: "/ws" });
+      if (p === "/api/info") return json(res, 200, { name: "dead-end-server", game: GAME_VERSION, protocol: PROTOCOL, rooms: rooms.size, maxSeats: MAX_SEATS, play: fs.existsSync(path.join(PUB, "play", "index.html")), relay: "/ws", relayHttp: "/api/stream" });
       if (p === "/api/status") { if (limited(req)) return json(res, 429, { error: "Slow down." }); return json(res, 200, status(isAdmin(req))); }
       if (p === "/api/results") return json(res, 200, { results: results.slice(0, 100) });
+      if ((p === "/api/stream" && req.method === "GET") || (p === "/api/send" && req.method === "POST")) { // the HTTP relay (no WebSocket needed)
+        const r = rooms.get(String(u.searchParams.get("room") || "").toUpperCase()), i = seatOf(r, u.searchParams.get("token"));
+        if (i < 0) return json(res, 403, { error: "Not in this room." });
+        if (r.status === "finished" || r.status === "ended") return json(res, 410, { error: "That run is over." });
+        if (p === "/api/stream") return attach(r, i, null, (cb) => new SseConn(res, cb));
+        const sc = r.seats[i].ws; if (!sc || sc.closed || !sc.feed || !sc.res) return json(res, 409, { error: "Open the stream first." });
+        const chunks = []; let n = 0; for await (const c of req) { n += c.length; if (n > o.maxFrame + 4096) { return json(res, 413, { error: "Too large." }); } chunks.push(c); }
+        sc.feed(Buffer.concat(chunks)); res.writeHead(204); return res.end(); }
       const w = /^\/api\/watch\/([A-Za-z0-9]{6,12})$/.exec(p);
       if (w && req.method === "GET") { const r = roomByWatch(w[1]); if (!r) return json(res, 404, { error: "No such room." });
         const k = ip(req); if ((watching.get(k) || 0) >= o.maxWatchersPerIp) return json(res, 429, { error: "Too many open viewers." }); watching.set(k, (watching.get(k) || 0) + 1);

@@ -33,6 +33,11 @@ Star topology, exactly the shape of `design/multiplayer.md`: guests talk to the 
 
 What goes inside the frames is the game's business (HELLO, INPUT, TICK, HASH, SNAPSHOT from `src/core/net.nim`); the server does not look.
 
+## The relay over plain HTTP (when the host refuses WebSocket upgrades)
+
+`GET /api/stream?room=CODE&token=TOKEN` is an event stream: every relayed frame arrives as `data: {"t":"bin","d":"<base64>"}` or `{"t":"txt","d":"<json text>"}` (the same frames the WebSocket would carry, host and guests alike).
+`POST /api/send?room=CODE&token=TOKEN` takes one or more records, each `u8 kind (1 text, 2 binary)`, `u32 big-endian length`, bytes, and handles them exactly like WebSocket frames from that seat (a host's binary frame starts with the target seat byte). Open the stream first (409 otherwise). The game page tries the WebSocket and falls back to this after 6 s or an error; `?transport=sse` forces it.
+
 ## Viewer state (host to server)
 
 ```json

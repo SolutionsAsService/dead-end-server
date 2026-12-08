@@ -180,3 +180,23 @@ test("the lobby stays open: everyone sees the roster, a leaver frees the seat, t
     H2.conn.end(); B.conn.end();
   } finally { await s.close(); }
 });
+
+test("the relay also works over plain HTTP (event stream down, POST up) for hosts that refuse WebSocket upgrades", async () => {
+  const s = await boot(); try {
+    const h = (await s.call("/api/create", { name: "Host" })).body, a = (await s.call("/api/join", { room: h.room, name: "Ann" })).body;
+    const open = async (b) => { const res = await fetch(s.base + "/api/stream?room=" + h.room + "&token=" + b.token); assert.equal(res.status, 200); const rd = res.body.getReader(), dec = new TextDecoder(); let buf = ""; const got = { txt: [], bin: [] };
+      (async () => { for (;;) { const { value, done } = await rd.read(); if (done) return; buf += dec.decode(value); let m; while ((m = /data: (.*)\n\n/.exec(buf))) { buf = buf.slice(m.index + m[0].length); const d = JSON.parse(m[1]); if (d.t === "txt") got.txt.push(JSON.parse(d.d)); else got.bin.push(Buffer.from(d.d, "base64")); } } })().catch(() => {});
+      return { got, rd }; };
+    const rec = (kind, bytes) => { const hd = Buffer.alloc(5); hd[0] = kind; hd.writeUInt32BE(bytes.length, 1); return Buffer.concat([hd, bytes]); };
+    const send = (b, ...recs) => fetch(s.base + "/api/send?room=" + h.room + "&token=" + b.token, { method: "POST", body: Buffer.concat(recs) });
+    const H = await open(h), A = await open(a);
+    const until = async (f) => { for (let k = 0; k < 100; k++) { if (f()) return; await new Promise((r) => setTimeout(r, 20)); } throw new Error("timeout"); };
+    await until(() => H.got.txt.some((m) => m.type === "peer" && m.event === "join"));
+    assert.equal((await send(a, rec(2, Buffer.from("hello-from-ann")), rec(2, Buffer.from("second")))).status, 204);   // two frames in one POST
+    await until(() => H.got.bin.length === 2); assert.equal(H.got.bin[0][0], 1); assert.equal(H.got.bin[0].subarray(1).toString(), "hello-from-ann"); assert.equal(H.got.bin[1].subarray(1).toString(), "second");
+    await send(h, rec(2, Buffer.concat([Buffer.from([255]), Buffer.from("tick")])));
+    await until(() => A.got.bin.length === 1); assert.equal(A.got.bin[0].toString(), "tick");
+    assert.equal((await fetch(s.base + "/api/send?room=" + h.room + "&token=nope", { method: "POST", body: Buffer.alloc(0) })).status, 403);
+    await H.rd.cancel(); await A.rd.cancel();
+  } finally { await s.close(); }
+});
